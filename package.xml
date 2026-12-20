@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>Extrusions Workbench</name>
+  <description>Parametric V-slot and T-slot aluminium extrusions and profile libraries.</description>
+  <version>0.1.0</version>
+  <date>2026-12-20</date>
+  <maintainer email="bgshea@gmail.com">Brian G. Shea</maintainer>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <url type="repository" branch="main">https://github.com/briangshea/FreeCAD_ExtrusionsWB</url>
+  <url type="readme">https://github.com/briangshea/FreeCAD_ExtrusionsWB/blob/main/README.md</url>
+  <icon>Icons/Extrusions.svg</icon>
+
+  <content>
+    <workbench>
+      <classname>ExtrusionsWorkbench</classname>
+      <subdirectory>./</subdirectory>
+      <tag>extrusions</tag>
+    </workbench>
+  </content>
+</package>
