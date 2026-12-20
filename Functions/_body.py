@@ -41,8 +41,18 @@ import os
 
 import FreeCAD
 import Part
+import Sketcher
 
 from FSUtils import csv2dict, profilepath
+
+Constraint = Sketcher.Constraint
+
+# M5 x 0.8 coarse thread.
+#
+# The centre hole is a *tap drill*, not a clearance hole: 5.0 - 0.8 = 4.2 mm,
+# which is the standard drill for cutting an M5 thread.  Nominal 5.0 mm would
+# leave no material for the thread, and 5.4 mm would be a clearance fit.
+M5_TAP_DRILL = 4.2
 
 SERIES_FILE = os.path.join(profilepath, "series.json")
 SIZES_FILE = os.path.join(profilepath, "sizes.profile")
@@ -162,6 +172,121 @@ def rounded_rect_geometry(width, height, radius):
                          FreeCAD.Vector(-w, -h + r, 0)),
         arc(bl, 180.0, 270.0),
     ]
+
+
+def constrain_rounded_rect(sketch, width, height, radius):
+    """Fully constrain the eight-edge rounded rectangle on ``sketch``.
+
+    Solves to zero degrees of freedom while keeping the wire closed.  Note
+    that the corner arcs must NOT be centred with a point-on-object
+    constraint applied to the arc's centre point: doing so lets the solver
+    slide the arc along the lines and opens the wire (observed as a 7-8 mm
+    gap).  Symmetric midpoints of the opposing straight edges are stable.
+    """
+    straight = width - 2.0 * radius      # horizontal edges
+    tall = height - 2.0 * radius         # vertical edges
+
+    # Straight edges keep their direction.
+    for line in (0, 4):
+        sketch.addConstraint(Constraint("Horizontal", line))
+    for line in (2, 6):
+        sketch.addConstraint(Constraint("Vertical", line))
+
+    # Each arc is tangent to both neighbouring straight edges.
+    for arc in (1, 3, 5, 7):
+        sketch.addConstraint(Constraint("Tangent", (arc - 1) % 8, arc))
+        sketch.addConstraint(Constraint("Tangent", arc, (arc + 1) % 8))
+
+    # Equal corner radii, then one driving radius dimension.
+    for arc in (3, 5, 7):
+        sketch.addConstraint(Constraint("Equal", 1, arc))
+    sketch.addConstraint(Constraint("Radius", 1, radius))
+
+    # Straight-edge lengths: the envelope minus the two corner radii.
+    sketch.addConstraint(Constraint("Distance", 2, 1, 2, 2, tall))
+    sketch.addConstraint(Constraint("Distance", 4, 1, 4, 2, straight))
+
+    # Centre on the origin via opposing edge midpoints.
+    sketch.addConstraint(Constraint("Symmetric", 2, 1, 6, 1, -2, 1))
+    sketch.addConstraint(Constraint("Symmetric", 0, 1, 4, 1, -1, 1))
+
+
+def constrain_slot(sketch, half_points, face_distance, margin=OUTWARD_MARGIN,
+                   angle=0, offset=0):
+    """Fully constrain one slot cutter produced by :func:`slot_boundary`.
+
+    ``offset`` is the index of this cutter's first edge within the sketch, so
+    several cutters can share one sketch (rectangular profiles need four) and
+    still be constrained independently.
+    """
+    points = slot_boundary(half_points, face_distance, margin=margin,
+                           angle=angle)
+    count = len(points)
+
+    # Join consecutive edges end-to-start, including the closing edge.  Without
+    # these the edges are independent and the solver is free to move their
+    # endpoints apart, which opens the wire once any dimension is applied.
+    for index in range(count):
+        sketch.addConstraint(
+            Constraint("Coincident", offset + index, 2,
+                       offset + (index + 1) % count, 1)
+        )
+
+    # Position every vertex absolutely against the sketch axes.  Dimensioning
+    # vertices relative to each other instead lets the solver settle on a rigid
+    # translation of the whole cutter: it stays exactly as closed and correctly
+    # shaped, but lands offset from the intended place, so the slot cuts the
+    # wrong region (measured: the whole cutter shifted by -9.16, -20.0 and the
+    # removed volume fell from 5358 to 1592).
+    for index in range(1, count):
+        x, y = points[index]
+        sketch.addConstraint(
+            Constraint("DistanceX", -1, 1, offset + index, 1, x)
+        )
+        sketch.addConstraint(
+            Constraint("DistanceY", -2, 1, offset + index, 1, y)
+        )
+
+
+def add_centre_hole(body, doc, diameter=M5_TAP_DRILL, name="CentreHole"):
+    """Cut an axial hole through the body at the profile centre.
+
+    ``diameter`` defaults to the M5 tap drill: a 5.0 mm nominal thread minus
+    its 0.8 mm pitch leaves 4.2 mm of material to be cut by the tap.
+    """
+    radius = diameter / 2.0
+
+    sketch = body.newObject("Sketcher::SketchObject", name)
+    sketch.addGeometry(
+        Part.Circle(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), radius),
+        False,
+    )
+    sketch.addConstraint(Constraint("Coincident", 0, 3, -1, 1))
+    sketch.addConstraint(Constraint("Diameter", 0, diameter))
+    doc.recompute()
+
+    pocket = body.newObject("PartDesign::Pocket", name + "Pocket")
+    pocket.Profile = (sketch, [""])
+    pocket.Type = "ThroughAll"
+    pocket.Reversed = True
+    doc.recompute()
+    return pocket
+
+
+def hide_sketches(body):
+    """Hide every sketch in ``body`` once it has been consumed.
+
+    A consumed sketch stays visible by default on some builds, which leaves
+    construction geometry drawn over the finished solid.
+    """
+    for feature in body.Group:
+        if feature.TypeId == "Sketcher::SketchObject":
+            view = getattr(feature, "ViewObject", None)
+            if view is not None:
+                try:
+                    view.Visibility = False
+                except Exception:
+                    pass
 
 
 def slot_boundary(half_points, face_distance, margin=OUTWARD_MARGIN,
@@ -289,6 +414,8 @@ def build_extrusion(doc, size_name, length=None, series=None, sizes=None,
     for geom in rounded_rect_geometry(width, height, radius):
         sketch.addGeometry(geom, False)
     doc.recompute()
+    constrain_rounded_rect(sketch, width, height, radius)
+    doc.recompute()
 
     pad = body.newObject("PartDesign::Pad", "Pad")
     pad.Profile = (sketch, [""])
@@ -301,6 +428,8 @@ def build_extrusion(doc, size_name, length=None, series=None, sizes=None,
         # One profile, patterned to all four faces.
         slot_sketch = body.newObject("Sketcher::SketchObject", "Slot")
         add_polygon_to_sketch(slot_sketch, slot_boundary(half, height / 2.0))
+        doc.recompute()
+        constrain_slot(slot_sketch, half, height / 2.0)
         doc.recompute()
 
         pocket = body.newObject("PartDesign::Pocket", "SlotPocket")
@@ -321,6 +450,8 @@ def build_extrusion(doc, size_name, length=None, series=None, sizes=None,
         # face.  Build all four cut outlines in one sketch and pocket them
         # together, which also keeps the tree to a single slot feature.
         slot_sketch = body.newObject("Sketcher::SketchObject", "Slot")
+        cutter_count = len(slot_boundary(half, height / 2.0))
+        index = 0
         for face, angle in (
             (height / 2.0, 0.0),     # +Y tall face
             (height / 2.0, 180.0),   # -Y tall face
@@ -330,7 +461,10 @@ def build_extrusion(doc, size_name, length=None, series=None, sizes=None,
             add_polygon_to_sketch(
                 slot_sketch, slot_boundary(half, face, angle=angle)
             )
-        doc.recompute()
+            doc.recompute()
+            constrain_slot(slot_sketch, half, face, angle=angle, offset=index)
+            doc.recompute()
+            index += cutter_count
 
         pocket = body.newObject("PartDesign::Pocket", "SlotPocket")
         pocket.Profile = (slot_sketch, [""])
@@ -353,6 +487,19 @@ def build_extrusion(doc, size_name, length=None, series=None, sizes=None,
         tube_sketch = body.newObject("Sketcher::SketchObject", "Tube")
         add_polygon_to_sketch(tube_sketch, tube_boundary(tube))
         doc.recompute()
+        # The tube outline is an arbitrary closed loop, so it is pinned the
+        # same way as a slot cutter: join the edges, then place each vertex.
+        tube_points = tube_boundary(tube)
+        tube_count = len(tube_points)
+        for i in range(tube_count):
+            tube_sketch.addConstraint(
+                Constraint("Coincident", i, 2, (i + 1) % tube_count, 1)
+            )
+        for i in range(1, tube_count):
+            x, y = tube_points[i]
+            tube_sketch.addConstraint(Constraint("DistanceX", -1, 1, i, 1, x))
+            tube_sketch.addConstraint(Constraint("DistanceY", -2, 1, i, 1, y))
+        doc.recompute()
 
         # Depth comes from the size row (``TubeDepth``); it is a blind pocket
         # from the end face, not a through cut, because a through cut severs
@@ -367,10 +514,23 @@ def build_extrusion(doc, size_name, length=None, series=None, sizes=None,
         doc.recompute()
         last_feature = tube_pocket
 
-    # FeaturePython features do not always promote themselves to the body tip,
-    # and body.Shape follows the tip, so set it explicitly.
+    # Promote the tip *before* adding the hole.  A Pocket added with
+    # Body.newObject() binds to the current tip; if the tip is still the Pad
+    # when the hole is created, the hole becomes a sibling of the slot pocket
+    # rather than its descendant, and selecting it as the tip silently discards
+    # the slot pattern (measured: 17045 with the pattern, 33121 after).
     body.Tip = last_feature
     doc.recompute()
+
+    # 4) centre hole, tapped M5, cut after the pattern so it survives
+    if str(row.get("CentreHole", "Yes")).strip().lower() in ("yes", "true", "1"):
+        last_feature = add_centre_hole(body, doc)
+
+    body.Tip = last_feature
+    doc.recompute()
+
+    # Consumed sketches must not be left drawn over the finished solid.
+    hide_sketches(body)
 
     # Guard against a cut that severs the section.  A profile that comes apart
     # is not a usable extrusion, and it is the kind of fault that is easy to

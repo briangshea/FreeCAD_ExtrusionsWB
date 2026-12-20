@@ -44,16 +44,44 @@ FreeCADCmd tests/run_tests.py
 
 ## Installation
 
-FreeCAD discovers this directory as a workbench when it sits in a `Mod` folder:
+FreeCAD discovers this directory as a workbench when it sits in a `Mod` folder.
+Which `Mod` folder depends on the build: versioned builds (1.x, 27.x and later)
+use a per-version data directory, so the plain user directory is *not* the one
+being scanned.
 
-- **Standard**: clone into `Mod/` under your FreeCAD user directory.
-- **Development**: symlink the repository into `Mod/`. For example:
+Ask FreeCAD where its user data actually lives, rather than assuming:
+
+```
+FreeCAD.getUserAppDataDir()
+# e.g. /home/<user>/.local/share/FreeCAD/v27-1/
+```
+
+The addon goes in `<that path>/Mod/Extrusions`.
+
+- **Standard** (a copy, independent of the repository):
 
   ```
-  ln -s /path/to/FreeCAD_ExtrusionsWB ~/.local/share/FreeCAD/Mod/Extrusions
+  cp -r /path/to/FreeCAD_ExtrusionsWB "$(…)/Mod/Extrusions"
   ```
 
-Restart FreeCAD, then select **Extrusions** from the workbench selector.
+- **Development** (edits take effect on restart, nothing to copy):
+
+  ```
+  ln -s /path/to/FreeCAD_ExtrusionsWB "<userAppDataDir>/Mod/Extrusions"
+  ```
+
+To cover every profile at once, repeat the link for each version directory, for
+example `v1-1`, `v1-2` and `v27-1` alongside the unversioned `Mod`.
+
+Verify a link resolves before restarting — a dangling link is silently ignored
+and the workbench simply never appears:
+
+```
+test -e "<userAppDataDir>/Mod/Extrusions/InitGui.py" && echo OK || echo DANGLING
+```
+
+Restart FreeCAD, then select **Extrusions** from the workbench selector. Editing
+`InitGui.py` is not enough on its own: workbenches register only at startup.
 
 ## Adding a size
 

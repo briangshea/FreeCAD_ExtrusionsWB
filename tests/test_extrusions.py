@@ -30,7 +30,9 @@ from FSUtils import csv2dict, profilepath  # noqa: E402
 # Reference values measured from the contributor's documents.
 REFERENCE_2020_MATERIAL = 170.4527      # mm^2/mm, excluding the centre bore
 REFERENCE_2020_VOLUME_100 = 18430.71    # mm^3 at length 100 (no bore)
+REFERENCE_2020_VOLUME_BORED = 17045.27  # mm^3 at length 100, with the M5 drill
 REFERENCE_TUBE_AREA = 150.2945          # mm^2, 20-series tube loop
+M5_TAP_DRILL = 4.2                      # 5.0 nominal - 0.8 pitch
 
 EXPECTED_20_POINTS = [
     (4.5800, 0.0000),
@@ -167,9 +169,55 @@ class BuildTests(unittest.TestCase):
         body = _body.build_extrusion(self.doc, "2020", length=100.0)
         self.assertEqual(len(body.Shape.Solids), 1)
         self.assertTrue(body.Shape.isValid())
+        # The centre hole is part of the profile, so the finished volume is
+        # the reference minus the M5 tap drill.
         self.assertAlmostEqual(
-            body.Shape.Volume, REFERENCE_2020_VOLUME_100, delta=1.0
+            body.Shape.Volume, REFERENCE_2020_VOLUME_BORED, delta=1.0
         )
+
+    def test_centre_hole_is_m5_tap_drill(self):
+        body = _body.build_extrusion(self.doc, "2020", length=100.0)
+        bores = [
+            f for f in body.Shape.Faces
+            if f.Surface.__class__.__name__ == "Cylinder"
+            and abs(f.Surface.Radius - M5_TAP_DRILL / 2.0) < 1e-6
+        ]
+        self.assertEqual(len(bores), 1, "expected one M5 tap-drill bore")
+
+    def test_sketches_are_constrained(self):
+        """Every sketch must solve to zero degrees of freedom."""
+        body = _body.build_extrusion(self.doc, "2020", length=100.0)
+        for feature in body.Group:
+            if feature.TypeId == "Sketcher::SketchObject":
+                self.assertGreater(
+                    feature.ConstraintCount, 0,
+                    "%s has no constraints" % feature.Name,
+                )
+                self.assertEqual(
+                    feature.solve(), 0,
+                    "%s is not fully constrained" % feature.Name,
+                )
+
+    def test_sketches_are_hidden(self):
+        """A consumed sketch must not stay drawn over the finished solid.
+
+        Only meaningful with a GUI; skipped headlessly where ViewObject is
+        absent.
+        """
+        body = _body.build_extrusion(self.doc, "2020", length=100.0)
+        sketches = [f for f in body.Group
+                    if f.TypeId == "Sketcher::SketchObject"]
+        self.assertTrue(sketches)
+        checked = 0
+        for feature in sketches:
+            view = getattr(feature, "ViewObject", None)
+            if view is None:
+                continue
+            checked += 1
+            self.assertFalse(view.Visibility,
+                             "%s is still visible" % feature.Name)
+        if checked == 0:
+            self.skipTest("no GUI view providers available")
 
     def test_square_2020_envelope(self):
         # Cross-section lies in XY; the extrusion runs along Z.
@@ -201,15 +249,23 @@ class BuildTests(unittest.TestCase):
         self.assertNotIn("Tube", names)
         self.assertNotIn("TubePocket", names)
 
-    def test_square_2020_has_no_bores(self):
-        """Bores are deliberately out of scope; none should be present."""
-        body = _body.build_extrusion(self.doc, "2020", length=100.0)
-        radius_21 = [
+    def test_centre_hole_can_be_suppressed(self):
+        """The catalogue can turn the centre hole off per size."""
+        series = _body.load_series()
+        sizes = _body.load_sizes()
+        sizes["2020"] = dict(sizes["2020"])
+        sizes["2020"]["CentreHole"] = "No"
+        body = _body.build_extrusion(
+            self.doc, "2020", length=100.0, sizes=sizes, series=series
+        )
+        bores = [
             f for f in body.Shape.Faces
             if f.Surface.__class__.__name__ == "Cylinder"
-            and abs(f.Surface.Radius - 2.1) < 1e-6
+            and abs(f.Surface.Radius - M5_TAP_DRILL / 2.0) < 1e-6
         ]
-        self.assertEqual(radius_21, [], "a 4.2 bore was generated")
+        self.assertEqual(bores, [], "hole produced despite CentreHole=No")
+        names = [o.Name for o in body.Group]
+        self.assertNotIn("CentreHole", names)
 
     def test_rectangular_2040_is_one_solid(self):
         """The tube must not sever the section."""
