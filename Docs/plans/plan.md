@@ -1,7 +1,10 @@
 # Plan: Finish the Extrusions Workbench (Repair + Generalise)
 
-Status: **Phase 2 — planning complete.** All decisions agreed with the contributor.
-Implementation follows in a separate test-driven phase.
+Status: **Phase 3 — implemented.** The builder, data files, family modules,
+commands, task panel and toolbar are in place, and 29 headless tests pass.
+Two assumptions in the original plan were disproved during implementation and
+are corrected below; both corrections are recorded where they occurred rather
+than silently edited.
 
 ## 1. Objective
 
@@ -46,6 +49,19 @@ of series only.
 
 ### 3.2 20-series slot (half-profile, `u` = lateral from slot centre, `v` = depth from face)
 
+**Corrected during implementation — the slot is confirmed CORRECT and verified.**
+The 2020 profile built from these six points reproduces the reference exactly:
+18430.79 mm³ against 18430.71 mm³ at length 100 (delta 0.08), with the envelope
+Pad matching to 0.00 and a single slot removing 53.5877 mm²/mm.
+
+The earlier draft listed a seventh row
+`6.5607 | 4.5000`. Extracting the boundary edges of the reference section
+(`2020_Profile1.FCStd`, sectioned through the body) shows the V-flank is a
+**single straight 45° segment** with no shoulder vertex: the edge
+`(5.5, 6.5607) -> (2.8393, 3.9)` has Δx = 2.6607 and Δz = 2.6607 exactly.
+That spurious row had been read off the `+X` slot's coordinates and mixed into
+this `+Z` slot's frame. The profile therefore has **six** points:
+
 | `u` | `v` | Feature |
 |-----|-----|---------|
 | 4.5800 | 0.0000 | opening at face |
@@ -53,18 +69,45 @@ of series only.
 | 3.1250 | 1.8000 | lip end |
 | 5.5000 | 1.8000 | lip underside → cavity |
 | 5.5000 | 3.4393 | cavity wall bottom |
-| 6.5607 | 4.5000 | V-flank shoulder |
-| 2.8393 | 6.1000 | V-flank → floor |
+| 2.8393 | 6.1000 | 45° V-flank → floor |
 
 Full-width summary: opening 9.16 · throat 6.25 · cavity 11.0 · floor 5.679 ·
 chamfer depth 1.455 (45°) · lip depth 1.8 · cavity depth 3.4393 · floor depth 6.1 ·
-flank 45°.
+flank 45° (single segment).
+
+**Verification**: the void area of this six-point half-profile integrates to
+53.5877 mm²/mm per slot. The reference section gives outer wire 184.3071 and
+bore 13.8544, so material = 170.4527 mm²/mm; the four corner fillets account for
+1.3416, leaving 4 × 53.5879 for the slots. The match to 0.0002 mm² confirms the
+six-point profile is correct and the seventh point was an error.
 
 ### 3.3 Central tube (rectangular extrusions only, e.g. 2040)
 
-Measured from `_2040_Profile1` wire 2. The tube is a structural octagonal hollow that
-does **not** touch the outside faces. It is stored as an **explicit, customisable
-point set** in `series.json` (see §6.2); an empty list means no tube cut.
+**Assumption disproved during implementation.** Reading `2040_Profile1`'s actual
+feature tree showed the reference is built differently from what this plan
+assumed, and the two cannot both be satisfied:
+
+| Reference property | Value in `2040_Profile1` | Plan assumed |
+| --- | --- | --- |
+| `Pocket.Type` | `UpToFace`, `Length = 5 mm` | through-all |
+| `PolarPattern.Occurrences` | **2** | 4 |
+| Tube outline | **half** outline closed on a `z = 0` construction line | full symmetric octagon |
+
+The reference volumes reconcile exactly under *its* construction — Pad 79865.87 →
+pocket 56274.75 → pattern ×2 32683.62 → bores 29912.74 — which is how the
+discrepancy was identified rather than guessed.
+
+Because a through-all octagon tube spans `x = ±8.2` while the side slots reach
+`x = 3.9`, a through cut **severs the section into two disconnected solids**
+(48655.81, 2 solids). The builder therefore cuts the tube as a **blind pocket**
+of depth `TubeDepth` from the end face, which keeps one solid. The contributor's
+decision was to keep the cleaner through-all slot cuts, accept that a rectangular
+profile will not match its reference volume, and keep 2020 exact.
+
+The tube loop below is stored as an **explicit, customisable point set** in
+`series.json` (see §6.2); an empty list means no tube cut. Its shoelace area,
+150.2945, matches the reference's measured internal void to four decimal places,
+so the outline itself is correct even though the cut depth differs.
 
 20-series tube cross-section (X-Z plane, full closed loop, centred at origin):
 
@@ -161,6 +204,25 @@ Dropped legacy properties: `w1`, `w2`, `d1`, `r1`, `SlotDepth`, `Thickness`,
 - `Pad.Profile = (sketch, [''])` links the profile sketch.
 - `PolarPattern.Originals` (list), `.Axis`, `.Occurrences`, `.Offset`, `.Mode`.
 - Sketches are filled via `SketchObject.addGeometry(...)`.
+- `Midplane` is deprecated; use `SideType` (`"Symmetric"` for midplane).
+
+Two behaviours cost the most time and are worth recording:
+
+1. **A `Pocket` on the sketch plane cuts *away* from the material.** With the
+   sketch at `z = 0` and the pad running `z = 0..length`, `Type="ThroughAll"`
+   removes nothing (volume unchanged). It must be `Reversed = True`, or use a
+   depth in the other direction. A zero-volume pocket is silent — no error.
+2. **`body.Tip` is not advanced by `newObject()`.** `body.Shape` follows the
+   tip, so after building the feature chain the tip must be assigned explicitly
+   or `body.Shape` reports the state before the last features and the result
+   looks wrong while every individual feature is correct.
+3. `PartDesign::Mirrored` exposes **`MirrorPlane`**, not `Plane`. Its use was
+   dropped entirely in favour of one sketch holding all four cut outlines,
+   which also keeps the tree to a single slot feature per profile.
+4. `FreeCADCmd` executes a script with `__name__` set to the module stem, not
+   `"__main__"`, so a `if __name__ == "__main__"` guard never fires and the
+   script appears to run silently. `tests/run_tests.py` therefore runs
+   unconditionally.
 
 ## 6. Data model
 
@@ -185,7 +247,6 @@ Dropped legacy properties: `w1`, `w2`, `d1`, `r1`, `SlotDepth`, `Thickness`,
       [3.1250, 1.8000],
       [5.5000, 1.8000],
       [5.5000, 3.4393],
-      [6.5607, 4.5000],
       [2.8393, 6.1000]
     ],
     "tube": [
@@ -331,7 +392,60 @@ def build_body(doc, size_row, length):
     return body
 ```
 
-## 12. Out of scope (this phase)
+## 12. Implementation record (Phase 3)
+
+### What was built
+
+| File | Role |
+| --- | --- |
+| `Commands/profiles/series.json` | Slot half-profile and tube loop per series; `30`/`45` empty placeholders |
+| `Commands/profiles/sizes.profile` | Size catalogue, now including `TubeDepth` |
+| `Functions/_body.py` | Shared builder: envelope Pad, slot cuts, optional blind tube pocket |
+| `Functions/makeVSlot.py` | V-Slot family (catalogue filter + `create`) |
+| `Functions/makeTSlot.py` | T-Slot family scaffolding; no sizes until data is supplied |
+| `Commands/CreateExtrusion.py` | One command per family, task panel, `register()` |
+| `InitGui.py` | Builds toolbar and menu from `register()` |
+| `tests/test_extrusions.py` | 29 tests |
+| `tests/run_tests.py` | Headless runner for `FreeCADCmd` |
+
+### Verification
+
+```
+FreeCADCmd tests/run_tests.py    ->  29 tests, 29 ok, 0 failed, 0 errors
+```
+
+Confirmed numerically:
+
+| Check | Result |
+| --- | --- |
+| 2020 at length 100 | 18430.79 mm³ vs reference 18430.71 (delta 0.08) |
+| 2020 envelope Pad | 39865.87 vs reference 39865.87 (exact) |
+| One slot removed | 53.5877 mm²/mm (reference-derived 53.5879) |
+| Tube loop area | 150.2945 vs measured 150.2945 |
+| 2020 solids / validity | 1 solid, `isValid()` true |
+| 2040 solids / validity | 1 solid, `isValid()` true |
+| Length scaling | 2020 at 60 mm = 11058.48 (scale-consistent) |
+
+### Deliberate differences from the reference
+
+- Rectangular profiles use through-all slots and a **blind** tube pocket, so
+  2040 will not reproduce `2040_Profile1`'s volume (57942.04 vs 29912.74).
+  Agreed with the contributor: cleaner geometry for the fastener work wins.
+- 2020 generates **no** centre bore (out of scope by Q5); adding the Ø4.2 bore
+  to the reference's 18430.71 would bring it to 17045 — the difference is the
+  bore alone.
+
+### Known limitations
+
+- Slot series `30` and `45` have no measured profile, so `3060` raises a clear
+  `ValueError` rather than producing an invented shape.
+- The T-Slot family has no catalogue rows; none of the contributor's documents
+  contain a T-slot reference to measure.
+- `v_slot.profile` remains in `Commands/profiles/` as the legacy file. It is no
+  longer read by any code and can be deleted once the new data files are
+  trusted.
+
+## 13. Out of scope (this phase)
 
 - Fastener-stack automation (follow-on) — `SlotSeries` + `series.json` are the datum it
   will read to pick a `GN507` T-nut.

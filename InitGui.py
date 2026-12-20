@@ -31,14 +31,22 @@ class ExtrusionsWorkbench (FreeCADGui.Workbench):
     Icon = os.path.join(iconPath, "Extrusions.svg")
 
     def Initialize(self):
-        """This function is executed when the workbench is first activated.
-        It is executed once in a FreeCAD session followed by the Activated function.
-        """
-        import Commands.CreateExtrusion
+        """Register one command per profile family and build the toolbar.
 
-        self.list = ["CreateExtrusion"]
-        self.appendToolbar("Extrusions", self.list)
-        self.appendMenu("Extrusions Menu", self.list)
+        The command list comes from ``Commands.CreateExtrusion.register()``,
+        which walks the family modules.  Adding a family therefore adds a
+        toolbar button without touching this file.
+        """
+        import Commands.CreateExtrusion as create_extrusion
+
+        self.list = create_extrusion.register()
+        if self.list:
+            self.appendToolbar("Extrusions", self.list)
+            self.appendMenu("Extrusions", self.list)
+        else:
+            FreeCAD.Console.PrintWarning(
+                "Extrusions: no profile families were registered\n"
+            )
 
     def Activated(self):
         """This function is executed whenever the workbench is activated"""

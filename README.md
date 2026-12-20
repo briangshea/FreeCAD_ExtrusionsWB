@@ -8,21 +8,39 @@ cut around it and the cuts patterned to every face.
 
 ## Status
 
-Under active development. The current release repairs a previously
-non-functional state; the geometry is being rebuilt against measured reference
-profiles. See [`Docs/plans/plan.md`](Docs/plans/plan.md) for the full design.
+Working for 20-series V-slot profiles. The builder reproduces the measured
+20-series reference to 0.08 mm³ in 18431 (see the verification table in
+[`Docs/plans/plan.md`](Docs/plans/plan.md)).
+
+- 2020 — verified against a hand-modelled reference.
+- 2040 — builds a valid single solid, but intentionally does not match its
+  reference volume: through-all slot cuts are used instead of the reference's
+  depth-limited pockets (recorded as a deliberate difference in the plan).
+- 3060 — catalogue row exists, but the 30-series slot profile is unmeasured, so
+  the builder raises a clear error rather than inventing geometry.
+- T-Slot — family scaffolding only; no reference geometry available to measure.
+
+Run the tests with:
+
+```
+FreeCADCmd tests/run_tests.py
+```
 
 ## Features
 
-- **Profile families** — V-slot now; T-slot and others planned.
+- **Profile families** — V-slot now; T-slot scaffolded. One toolbar button per
+  family.
 - **Sizes** — 2020, 2040, 3060 (each a row in `Commands/profiles/sizes.profile`).
 - **Slot series** — 20 / 30 / 45, keyed to the slot cross-section in
   `Commands/profiles/series.json`.
 - **Central tube** — rectangular extrusions carry an explicit, customisable
-  central hollow; empty points mean no tube cut.
-- **PartDesign-native** — output is a `Body` containing Pad / Pocket /
-  PolarPattern features, so you can add bores and machining as further
+  central hollow; empty points mean no tube cut. It is cut as a blind pocket so
+  the section stays in one piece.
+- **PartDesign-native** — output is an editable `Body` containing Sketch / Pad /
+  Pocket / PolarPattern features, so you can add bores and machining as further
   PartDesign features in the same body.
+- **Task panel** — pick a size and length; everything else comes from the
+  catalogue.
 
 ## Installation
 

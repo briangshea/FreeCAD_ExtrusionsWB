@@ -19,70 +19,51 @@
 # *   Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  *
 # *   USA                                                                   *
 # *                                                                         *
-# ***************************************************************************/
-import exProfile
-from FreeCAD import Base
-import Part
-import math
+# ***************************************************************************
 
-def makeBaseObject(obj):
-    p = Profile.Profile()
+"""V-slot profile family.
 
-    p.startPoint(-obj.Width/2, -obj.Height/2)
-    p.addPoint(   obj.Width/2, -obj.Height/2)
-    p.addPoint(   obj.Width/2,  obj.Height/2)
-    p.addPoint(  -obj.Width/2,  obj.Height/2)
+A V-slot has a T-slot style throat and cavity ending in a 45 degree V flank that
+meets a narrow floor.  The cross-section itself is data (``series.json``); this
+module only declares the family and forwards to the shared builder.
+"""
 
-    face = p.getFace()
-    return face.extrude(Base.Vector(0.0,0.0,obj.Length))
+import FreeCAD
 
-def makeVSlotCut(obj):
-    p = Profile.Profile()
+from Functions import _body
 
-    # sin of 45deg
-    sin45 = math.sin(math.radians(45))
+FAMILY = "V-Slot"
+MENU_TEXT = "V-Slot Extrusion"
+TOOLTIP = "Create a V-slot extruded aluminium profile"
 
-    p.startPoint( 0                                        , obj.d1/2)
 
-    p.addPoint(   obj.d1/2 - obj.Thickness/2/sin45         , obj.d1/2 )
+def sizes(size_table=None):
+    """Return the catalogue rows belonging to this family."""
+    table = size_table if size_table is not None else _body.load_sizes()
+    return {k: v for k, v in table.items()
+            if str(v.get("Family", "")).strip() == FAMILY}
 
-    p.addPoint(   obj.Height/2-2*obj.Thickness - obj.Thickness/2/sin45            , obj.Height/2-2*obj.Thickness)
 
-    p.addPoint(   p.at().x                                 , obj.Height/2-obj.Thickness )
+def create(doc, size_name, length=None):
+    """Create a V-slot extrusion body in ``doc`` and return it."""
+    return _body.build_extrusion(doc, size_name, length=length)
 
-    p.addPoint(   obj.w1/2                                 , p.at().y )
-
-    p.addPoint(   obj.w1/2                                 , obj.Height/2)
-
-    p.addPoint(  -obj.w1/2                                 , obj.Height/2)
-
-    p.addPoint(  -obj.w1/2                                 , obj.Height/2 - obj.Thickness)
-
-    p.addPoint(  -obj.Height/2+2*obj.Thickness + obj.Thickness/2/sin45, p.at().y )
-
-    p.addPoint(   p.at().x                                 , obj.Height/2 - 2*obj.Thickness)
-
-    p.addPoint(  -obj.d1/2 + obj.Thickness/2/sin45         , obj.d1/2)
-
-    face = p.getFace()
-
-    solid  = face.extrude(Base.Vector(0.0,0.0,obj.Length))
-    return solid
-
-def makeCenterCut(obj):
-    circle = Part.Circle()
-    circle.Radius = obj.r1
-    face=Part.Face(Part.Wire(circle.toShape()))
-    return face.extrude(Base.Vector(0.0,0.0,obj.Length))
 
 def makeVSlot(self, obj):
-    baseObj = makeBaseObject(obj)
-    slot1   = makeVSlotCut(obj)
-    slot2   = makeVSlotCut(obj).rotate(Base.Vector(0,0,0), Base.Vector(0,0,1), 90)
-    slot3   = makeVSlotCut(obj).rotate(Base.Vector(0,0,0), Base.Vector(0,0,1), 180)
-    slot4   = makeVSlotCut(obj).rotate(Base.Vector(0,0,0), Base.Vector(0,0,1), 270)
-    slot5   = makeCenterCut(obj)
-    baseObj = baseObj.cut((slot1, slot2, slot3, slot4, slot5))
-    baseObj = makeCenterCut(obj, baseObj)
+    """Legacy entry point retained for existing documents.
 
-    return baseObj
+    Older files stored a ``Part::FeaturePython`` with a proxy that called this
+    method to compute ``obj.Shape``.  The proxy properties no longer exist, so
+    the shape is rebuilt from the catalogue defaults for the requested size.
+    """
+    doc = obj.Document
+    size_name = getattr(obj, "Size", None) or "2020"
+    length = getattr(obj, "Length", None)
+    if length is not None:
+        try:
+            length = float(getattr(length, "Value", length))
+        except (TypeError, ValueError):
+            length = None
+
+    body = _body.build_extrusion(doc, size_name, length=length)
+    return body.Shape

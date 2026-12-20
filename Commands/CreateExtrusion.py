@@ -1,5 +1,5 @@
 # ***************************************************************************
-# *   Copyright (c) 2025 Brian G. Shea bgshea@gmail.com                     *   
+# *   Copyright (c) 2025 Brian G. Shea bgshea@gmail.com                     *
 # *                                                                         *
 # *   This file is part of the FreeCAD CAx development system.              *
 # *                                                                         *
@@ -19,161 +19,203 @@
 # *   Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  *
 # *   USA                                                                   *
 # *                                                                         *
-# ***************************************************************************/
+# ***************************************************************************
 
-import Functions
+"""Commands for the Extrusions workbench.
 
-from FreeCAD import Gui
-from FreeCAD import Base
+One command is registered per profile family.  Each opens a task panel listing
+that family's catalogue sizes, then builds a PartDesign body through the shared
+builder in ``Functions._body``.
+
+Adding a family means adding a module under ``Functions/`` that exposes
+``FAMILY``, ``MENU_TEXT``, ``TOOLTIP``, ``sizes()`` and ``create()``, and
+listing it in ``FAMILY_MODULES`` below.  No other file needs to change.
+"""
+
+import importlib
+
 import FreeCAD
 import FreeCADGui
-import Part
-from pathlib import Path
-from FSUtils import profilepath
-from FSUtils import csv2dict
-import importlib
+
+from FSUtils import iconPath
+from Functions import _body
 
 translate = FreeCAD.Qt.translate
 
-# function to open a csv file and convert it to a dictionary
-ProfileData = {}
-ProfileTitles = {}
-filelist = Path(profilepath).glob('*.profile')
-for fileitem in filelist:
-    FreeCAD.Console.PrintLog("reading " + str(item) + "\n")
-    tables = csv2dict(str(fileitem), fileitem.stem, fieldsnamed=True)
-    for tablename in tables.keys():
-        if tablename == 'titles':
-            ProfileTitles.update(tables[tablename])
-        else:
-            ProfileData[tablename] = tables[tablename]
+# Family modules, in toolbar order.
+FAMILY_MODULES = ("Functions.makeVSlot", "Functions.makeTSlot")
 
 
-class ExtrusionBaseObject:
-    """A Base Class for all extrusion type parts"""
-    
-    def __init__(self, obj, attachTo):
-        self.addBasicProperties(obj, attachTo)
-
-    def addBasicProperties(self, obj, attachTo):
-        if not hasattr(obj, "Length"):
-            obj.addProperty("App::PropertyDistance", "Length", "Parameters", translate(
-                "Extrusions", "Length of Extrusion")).Length = 50.0
-        if not hasattr(obj, "Height"):
-            obj.addProperty("App::PropertyDistance", "Height", "Parameters", translate(
-                "Extrusions", "Height of Extrusion"), 1).Height = 20.0
-        if not hasattr(obj, "Width"):
-            obj.addProperty("App::PropertyDistance", "Width", "Parameters", translate(
-                "Extrusions", "Width of Extrusion")).Width = 20.0
-        if not hasattr(obj, "r1"):
-            obj.addProperty("App::PropertyDistance", "r1", "Parameters", translate(
-                "Extrusions", "Center Radius"), 1).r1 = 2
-        if not hasattr(obj, "BaseObject"):
-            obj.addProperty(
-                "App::PropertyXLinkSub", "BaseObject", "Parameters", translate("Extrusions", "Base Object")
-            ).BaseObject = attachTo
-        if not hasattr(obj, "w1"):
-            obj.addProperty("App::PropertyDistance", "w1", "Parameters", translate(
-                "Extrusions", "Slot Width 1"), 1).w1 = 5.26
-        if not hasattr(obj, "w2"):
-            obj.addProperty("App::PropertyDistance", "w2", "Parameters", translate(
-                "Extrusions", "Slot Width 2"), 1).w2 = 11.99
-        if not hasattr(obj, "SlotHeight"):
-            obj.addProperty("App::PropertyDistance", "SlotDepth", "Parameters", translate(
-                "Extrusions", "Slot Depth"), 1).SlotDepth = 4.0
-        if not hasattr(obj, "Thickness"):
-            obj.addProperty("App::PropertyDistance", "Thickness", "Parameters", translate(
-                "Extrusions", "Thickness"), 1).Thickness = 1.5
-        if not hasattr(obj, "d1"):
-            obj.addProperty("App::PropertyDistance", "d1", "Parameters", translate(
-                "Extrusions", "d1"), 1).d1 = 7.32
-
-class ExtrusionObject(ExtrusionBaseObject):
-    def __init__(self, obj, type, attachTo):
-        super().__init__(obj, attachTo)
-        self.VerifyMissingAttrs(obj, type)
-        obj.Proxy = self
-    
-    def VerifyMissingAttrs(self, obj, type=None):
-        """Verify any missing attributes and add if necessary"""
-        return
-    
-    def execute(self, obj):
+def family_modules():
+    """Import and return the family modules that exist."""
+    modules = []
+    for name in FAMILY_MODULES:
         try:
-            baseObj = obj.BaseObject[0]
-            shape = baseObj.getSubObject(obj.BaseObject[1][0])
-        except:
-            baseObj = None
-            shape = None
+            modules.append(importlib.import_module(name))
+        except ImportError:
+            FreeCAD.Console.PrintWarning(
+                "Extrusions: family module %s unavailable\n" % name
+            )
+    return modules
 
-        function = "makeVSlot"
-        if not hasattr(self, function):
-            module = "Functions." + function
-            setattr(ExtrusionObject, function, getattr(
-                importlib.import_module(module), function))
 
-        obj.Shape = self.makeVSlot(obj)
+def command_name(module):
+    """Return the command id for a family module."""
+    return "Extrusions_" + module.FAMILY.replace("-", "").replace(" ", "")
 
-class ExtrusionViewProviderTree:
-    """A View provider for custom icon."""
 
-    def __init__(self, obj):
-        obj.Proxy = self
-        self.Object = obj.Object
+# ---------------------------------------------------------------------------
+# task panel
+# ---------------------------------------------------------------------------
 
-    def attach(self, obj):
-        self.Object = obj.Object
-        return
+class ExtrusionTaskPanel:
+    """Dialog for choosing a size and length for one family.
 
-    def updateData(self, fp, prop):
-        return
+    Deliberately minimal: the size and length are the only decisions the
+    catalogue cannot make for you.  Everything else (envelope, corner radius,
+    slot series, tube) comes from the data files and can be edited afterwards
+    on the resulting body's features.
+    """
 
-    def getDisplayModes(self, obj):
-        modes = []
-        return modes
+    def __init__(self, module):
+        from PySide import QtGui
 
-    def setDisplayMode(self, mode):
-        return mode
+        self.module = module
+        self.sizes = module.sizes()
+        self.form = QtGui.QWidget()
+        self.form.setWindowTitle(module.MENU_TEXT)
 
-    def onChanged(self, vp, prop):
-        return
+        layout = QtGui.QVBoxLayout(self.form)
 
-    def dumps(self):
-        # return {'ObjectName' : self.Object.Name}
-        return None
+        heading = QtGui.QLabel("<b>%s</b>" % module.MENU_TEXT)
+        layout.addWidget(heading)
 
-    def loads(self, state):
-        if state is not None:
-            import FreeCAD
-            doc = FreeCAD.ActiveDocument  # crap
-            self.Object = doc.getObject(state['ObjectName'])
+        note = QtGui.QLabel(module.TOOLTIP)
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addSpacing(8)
 
-    def getIcon(self):
-        return None
+        if not self.sizes:
+            empty = QtGui.QLabel(
+                translate(
+                    "Extrusions",
+                    "No sizes are defined for this family yet.\n"
+                    "Add a row to Commands/profiles/sizes.profile to create one.",
+                )
+            )
+            empty.setWordWrap(True)
+            layout.addWidget(empty)
+            self.size_combo = None
+            self.length_spin = None
+            layout.addStretch(1)
+            return
 
-class CreateExtrusion():
-    """Create Extruded Profile Part"""
+        grid = QtGui.QGridLayout()
+        layout.addLayout(grid)
+
+        grid.addWidget(QtGui.QLabel(translate("Extrusions", "Size")), 0, 0)
+        self.size_combo = QtGui.QComboBox()
+        for name in sorted(self.sizes):
+            row = self.sizes[name]
+            self.size_combo.addItem(
+                "%s  (%g x %g)" % (name, row["Width"], row["Height"]), name
+            )
+        self.size_combo.currentIndexChanged.connect(self._size_changed)
+        grid.addWidget(self.size_combo, 0, 1)
+
+        grid.addWidget(QtGui.QLabel(translate("Extrusions", "Length")), 1, 0)
+        self.length_spin = QtGui.QDoubleSpinBox()
+        self.length_spin.setRange(1.0, 100000.0)
+        self.length_spin.setDecimals(2)
+        self.length_spin.setSuffix(" mm")
+        grid.addWidget(self.length_spin, 1, 1)
+
+        layout.addSpacing(8)
+        hint = QtGui.QLabel(
+            translate(
+                "Extrusions",
+                "Profile geometry comes from the catalogue. Bores and "
+                "machining are added afterwards as PartDesign features.",
+            )
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch(1)
+
+        self._size_changed(0)
+
+    def _size_changed(self, index):
+        if self.size_combo is None or self.length_spin is None:
+            return
+        name = self.size_combo.itemData(index)
+        if name is None:
+            return
+        row = self.sizes[name]
+        self.length_spin.setValue(float(row["DefaultLength"]))
+
+    def accept(self):
+        if self.size_combo is None:
+            return False
+        name = self.size_combo.currentData()
+        length = self.length_spin.value()
+        self.create(name, length)
+        return True
+
+    def create(self, size_name, length):
+        doc = FreeCAD.ActiveDocument
+        if doc is None:
+            return
+        doc.openTransaction("Create extrusion")
+        try:
+            body = self.module.create(doc, size_name, length=length)
+            doc.recompute()
+        finally:
+            doc.commitTransaction()
+        if body is not None:
+            try:
+                FreeCADGui.Selection.clearSelection()
+                FreeCADGui.Selection.addSelection(body)
+            except Exception:
+                pass
+        return body
+
+
+# ---------------------------------------------------------------------------
+# commands
+# ---------------------------------------------------------------------------
+
+class FamilyCommand:
+    """One toolbar button, bound to one family module."""
+
+    def __init__(self, module):
+        self.module = module
 
     def GetResources(self):
-        return {"Pixmap"   : "",
-                "Accel"    : "",
-                "MenuText" : "Create Extrusion",
-                "ToolTip"  : "Creates a V-Slot Extruded Profile" }
-    
+        return {
+            "Pixmap": iconPath + "/Extrusions.svg",
+            "MenuText": self.module.MENU_TEXT,
+            "ToolTip": self.module.TOOLTIP,
+        }
+
     def Activated(self):
-        """Do Something nifty here."""
-        type = "V_Slot20x20"
-        
-        a = FreeCAD.ActiveDocument.addObject("Part::FeaturePython", type)
-        ExtrusionObject(a, type, None)
-        
-        ExtrusionViewProviderTree(a.ViewObject)
-        FreeCAD.ActiveDocument.recompute()
-        return
-    
+        if FreeCAD.ActiveDocument is None:
+            FreeCAD.newDocument()
+
+        panel = ExtrusionTaskPanel(self.module)
+        if not panel.sizes:
+            FreeCADGui.Control.showDialog(panel)
+            return
+        FreeCADGui.Control.showDialog(panel)
+
     def IsActive(self):
-        """Here you can define if the command must be active or not (greyed) if certain conditions
-        are met or not. This function is optional."""
-        return Gui.ActiveDocument is not None
-    
-Gui.addCommand("CreateExtrusion", CreateExtrusion())
+        return True
+
+
+def register():
+    """Register one command per available family."""
+    registered = []
+    for module in family_modules():
+        name = command_name(module)
+        FreeCADGui.addCommand(name, FamilyCommand(module))
+        registered.append(name)
+    return registered

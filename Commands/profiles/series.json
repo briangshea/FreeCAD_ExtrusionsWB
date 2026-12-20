@@ -1,0 +1,41 @@
+{
+  "_comment": "Slot cross-sections, keyed by slot series. 'points' is the half-profile as [u, v] pairs: u = lateral distance from the slot centre line, v = depth measured inward from the outer face. The full slot is this half mirrored about u = 0. 'tube' is an explicit closed loop as [x, z] pairs in the profile plane (X across, Z up) for the internal hollow of rectangular extrusions; an empty list means no tube cut. All values in millimetres.",
+
+  "20": {
+    "label": "20 series",
+    "points": [
+      [4.5800, 0.0000],
+      [3.1250, 1.4550],
+      [3.1250, 1.8000],
+      [5.5000, 1.8000],
+      [5.5000, 3.4393],
+      [2.8393, 6.1000]
+    ],
+    "tube": [
+      [2.8393, 6.1],
+      [6.2393, 2.7],
+      [8.2, 2.7],
+      [8.2, -2.7],
+      [6.2393, -2.7],
+      [2.8393, -6.1],
+      [-2.8393, -6.1],
+      [-6.2393, -2.7],
+      [-8.2, -2.7],
+      [-8.2, 2.7],
+      [-6.2393, 2.7],
+      [-2.8393, 6.1]
+    ]
+  },
+
+  "30": {
+    "label": "30 series (placeholder - points not yet measured)",
+    "points": [],
+    "tube": []
+  },
+
+  "45": {
+    "label": "45 series (placeholder - points not yet measured)",
+    "points": [],
+    "tube": []
+  }
+}
